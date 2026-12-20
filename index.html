@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Субтитры в зале</title>
+<meta name="claude:search" content="A dark, low-glare subtitle prompter for reading a .srt file on a phone during a cinema screening. You pick a subtitle file, tap start on the first spoken line, and the current line appears in dim text on black, with buttons to nudge timing or resync to the next line. Future lines are never shown, so nothing is spoiled. Similar to a teleprompter or a subtitle player app.">
+<style>
+:root{color-scheme:dark;--bg:#050303;--ink:#9a8d86;--dim:#4d4441;--line:#231c1a;--red:#a33a34}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,sans-serif;overflow-x:clip;padding:env(safe-area-inset-top) max(14px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(14px,env(safe-area-inset-left))}
+button,.btn{font:inherit;color:var(--ink);background:#0d0908;border:1px solid var(--line);border-radius:12px;min-height:46px;padding:8px 12px;cursor:pointer}
+button:focus-visible,.btn:focus-within{outline:2px solid var(--red);outline-offset:2px}
+input{font:16px system-ui;color:var(--ink);background:#0d0908;border:1px solid var(--line);border-radius:10px;padding:10px;width:7.5em}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#setup{max-width:560px;margin:0 auto;padding:28px 0 40px}
+#setup h1{font-size:34px;line-height:1.05;font-weight:600;margin:0 0 10px;color:#b9aaa2}
+#setup p{margin:0 0 18px;color:#7d716b}
+.btn{display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.btn input{position:absolute;inset:0;opacity:0;width:100%}
+#info{margin:16px 0;padding:14px;border:1px solid var(--line);border-radius:12px;white-space:pre-line}
+#start{width:100%;background:#2a0d0b;border-color:#5a1e1a;color:#e0cfc8;font-size:18px;min-height:60px}
+.tip{font-size:14px;color:#615753;margin-top:22px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+</style>
+<section id="setup">
+  <h1>Субтитры в зале</h1>
+  <p>Выбери файл .srt, дождись первой реплики в фильме и нажми «Старт». Дальше субтитры пойдут сами. Будущие реплики не показываются.</p>
+  <label class="btn">Выбрать файл .srt<input id="file" type="file"></label>
+  <div id="info" class="hide"></div>
+  <button id="start" class="hide">Старт: первая реплика звучит сейчас</button>
+  <div id="altStart" class="row hide">
+    <span>или начать с таймкода файла</span>
+    <input id="tcStart" placeholder="1:35:00" inputmode="numeric">
+    <button id="tcGo">Начать</button>
+  </div>
+  <p class="tip">В зале: яркость на минимум. На iPhone можно ещё сильнее притушить экран: Настройки → Универсальный доступ → Дисплей и размер текста → «Понижение точки белого». Открой эту страницу в Safari, чтобы экран не гас.</p>
+</section>
+
+<style>
+#play{height:100%;display:flex;flex-direction:column}
+#top{display:flex;justify-content:space-between;font-size:13px;color:var(--dim);padding:10px 2px;font-variant-numeric:tabular-nums}
+#stage{flex:1;display:flex;flex-direction:column;justify-content:flex-end;padding:10px 4px 20px;overflow:hidden}
+#past div{color:var(--dim);font-size:.62em;margin-bottom:.6em;white-space:pre-line}
+#cur{white-space:pre-line;transition:color .4s;min-height:2.9em}
+#cur.old{color:var(--dim)}
+#stage{font-size:var(--fs,26px)}
+#ctl{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding-bottom:12px}
+#ctl .wide{grid-column:span 2}
+#ctl button{font-size:15px;color:#73665f}
+#more{display:flex;gap:8px;flex-wrap:wrap;padding-bottom:12px;align-items:center}
+#more button{font-size:14px;color:#73665f}
+</style>
+<section id="play" class="hide">
+  <div id="top"><span id="clock">0:00:00</span><span id="state"></span></div>
+  <div id="stage">
+    <div id="past"></div>
+    <div id="cur"></div>
+  </div>
+  <div id="ctl">
+    <button id="m1">−1 с</button>
+    <button id="p1">+1 с</button>
+    <button id="next" class="wide">Прозвучала следующая</button>
+    <button id="now" class="wide">Эта звучит сейчас</button>
+    <button id="pause">Пауза</button>
+    <button id="tog">⋯</button>
+  </div>
+  <div id="more" class="hide">
+    <button id="fsm">A−</button>
+    <button id="fsp">A+</button>
+    <input id="tc" placeholder="1:35:00" inputmode="numeric">
+    <button id="tcSet">К таймкоду</button>
+    <button id="reset">Другой файл</button>
+  </div>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const K='cinema-subs-v1';
+let cues=[],name='',st={t0:null,paused:false,pausedAt:0,fs:26};
+let lock=null;
+
+const ms=s=>{const m=s.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);return m?((+m[1]*60+ +m[2])*60+ +m[3])*1000+ +m[4].padEnd(3,'0').slice(0,3):NaN};
+const fmt=t=>{t=Math.max(0,Math.floor(t/1000));const h=Math.floor(t/3600),m=Math.floor(t/60)%60,s=t%60;return h+':'+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')};
+const parseTc=v=>{const p=v.trim().split(':').map(Number);if(!p.length||p.some(isNaN))return NaN;let t=0;for(const x of p)t=t*60+x;return t*1000};
+
+function parse(txt){
+  const out=[];
+  for(const b of txt.replace(/^\uFEFF/,'').replace(/\r/g,'').split(/\n\s*\n/)){
+    const L=b.trim().split('\n'),i=L.findIndex(l=>l.includes('-->'));
+    if(i<0)continue;
+    const [a,z]=L[i].split('-->'),text=L.slice(i+1).join('\n').replace(/\\([\[\]])/g,'$1').replace(/<[^>]+>/g,'').trim();
+    if(!text||/SUBMETA|Machine translated/i.test(text))continue;
+    const s=ms(a),e=ms(z);if(isNaN(s))continue;
+    out.push({s,e:isNaN(e)?s+3000:e,text});
+  }
+  return out.sort((x,y)=>x.s-y.s);
+}
+
+const save=()=>{try{localStorage.setItem(K+'-st',JSON.stringify(st))}catch(e){}};
+const filmNow=()=>st.paused?st.pausedAt:Date.now()-st.t0;
+const curIdx=t=>{let lo=0,hi=cues.length-1,r=-1;while(lo<=hi){const m=(lo+hi)>>1;if(cues[m].s<=t){r=m;lo=m+1}else hi=m-1}return r};
+
+async function wake(){try{if('wakeLock' in navigator&&!lock){lock=await navigator.wakeLock.request('screen');lock.addEventListener('release',()=>lock=null)}}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&st.t0!==null)wake()});
+
+function loaded(){
+  if(!cues.length){$('info').textContent='Не нашёл в файле ни одной реплики. Это точно .srt?';$('info').classList.remove('hide');return}
+  const f=cues[0];
+  $('info').textContent='Файл: '+name+'\nРеплик: '+cues.length+'\nПервая, на '+fmt(f.s)+': «'+f.text.replace(/\n/g,' ')+'»';
+  ['info','start','altStart'].forEach(i=>$(i).classList.remove('hide'));
+}
+
+function go(t){st.t0=Date.now()-t;st.paused=false;save();show();wake()}
+function show(){$('setup').classList.add('hide');$('play').classList.remove('hide');document.documentElement.style.setProperty('--fs',st.fs+'px');tick()}
+
+let lastI=-2,lastOld=null;
+function tick(){
+  if(st.t0===null)return;
+  const t=filmNow(),i=curIdx(t);
+  $('clock').textContent=fmt(t);
+  $('state').textContent=st.paused?'пауза':(i+1)+' / '+cues.length;
+  $('pause').textContent=st.paused?'Дальше':'Пауза';
+  const old=i<0||t>cues[i].e+1500;
+  if(i!==lastI){
+    lastI=i;
+    $('cur').textContent=i<0?'Ждём первую реплику…':cues[i].text;
+    $('past').replaceChildren(...[i-2,i-1].filter(k=>k>=0).map(k=>{const d=document.createElement('div');d.textContent=cues[k].text;return d}));
+  }
+  if(old!==lastOld){lastOld=old;$('cur').classList.toggle('old',old)}
+}
+setInterval(tick,200);
+
+const shift=d=>{if(st.paused)st.pausedAt+=d;else st.t0-=d;save();tick()};
+
+$('file').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;
+  const r=new FileReader();
+  r.onload=()=>{cues=parse(String(r.result));name=f.name;try{localStorage.setItem(K+'-srt',String(r.result));localStorage.setItem(K+'-name',name)}catch(x){}loaded()};
+  r.readAsText(f,'utf-8');
+});
+$('start').addEventListener('click',()=>go(cues[0].s));
+$('tcGo').addEventListener('click',()=>{const t=parseTc($('tcStart').value);if(!isNaN(t))go(t)});
+$('m1').addEventListener('click',()=>shift(-1000));
+$('p1').addEventListener('click',()=>shift(1000));
+$('next').addEventListener('click',()=>{const i=curIdx(filmNow());if(i+1<cues.length){const t=cues[i+1].s;if(st.paused)st.pausedAt=t;else st.t0=Date.now()-t;save();tick()}});
+$('now').addEventListener('click',()=>{const i=curIdx(filmNow());if(i>=0){const t=cues[i].s;if(st.paused)st.pausedAt=t;else st.t0=Date.now()-t;save();tick()}});
+$('cur').addEventListener('click',()=>$('now').click());
+$('pause').addEventListener('click',()=>{if(st.paused){st.t0=Date.now()-st.pausedAt;st.paused=false;wake()}else{st.pausedAt=filmNow();st.paused=true}save();tick()});
+$('tog').addEventListener('click',()=>$('more').classList.toggle('hide'));
+$('fsm').addEventListener('click',()=>{st.fs=Math.max(16,st.fs-2);save();show()});
+$('fsp').addEventListener('click',()=>{st.fs=Math.min(44,st.fs+2);save();show()});
+$('tcSet').addEventListener('click',()=>{const t=parseTc($('tc').value);if(!isNaN(t)){if(st.paused)st.pausedAt=t;else st.t0=Date.now()-t;save();lastI=-2;tick()}});
+$('reset').addEventListener('click',()=>{st.t0=null;st.paused=false;save();lastI=-2;$('play').classList.add('hide');$('setup').classList.remove('hide');$('file').value='';['info','start','altStart'].forEach(i=>$(i).classList.add('hide'))});
+
+window.claude?.hot?.snapshot?.(()=>st);
+try{
+  const s=JSON.parse(localStorage.getItem(K+'-st')||'null');if(s)st=Object.assign(st,s);
+  const txt=localStorage.getItem(K+'-srt');
+  if(txt){cues=parse(txt);name=localStorage.getItem(K+'-name')||'';loaded();if(st.t0!==null&&cues.length)show()}
+}catch(e){}
+}
+</script>
+</body>
+</html>
